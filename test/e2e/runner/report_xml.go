@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -16,6 +17,8 @@ const (
 	junitReportModeRhoAI    junitReportMode = "rhoai"
 	junitReportModeVerbatim junitReportMode = "verbatim"
 	testSuiteElement                        = "testsuite"
+	testCaseElement                         = "testcase"
+	skippedElement                          = "skipped"
 )
 
 type junitReportConfig struct {
@@ -62,6 +65,9 @@ func transformJUnitReport(data []byte, config junitReportConfig) ([]byte, error)
 	if document.root.start.Name.Local != "testsuites" {
 		return nil, fmt.Errorf("expected testsuites root, got %s", document.root.start.Name.Local)
 	}
+	if _, err := removeLabelSelectionSkips(document.root); err != nil {
+		return nil, err
+	}
 
 	document.root.setAttribute("name", config.component)
 	switch config.mode {
@@ -78,6 +84,113 @@ func transformJUnitReport(data []byte, config junitReportConfig) ([]byte, error)
 	}
 
 	return marshalXMLDocument(document)
+}
+
+// Match the label-selection diagnostics emitted by e2e-framework, including
+// its spelling of --skip-lables.
+// gotestsum stores the captured Go test output in skipped@message.
+var labelSelectionDiagnostic = regexp.MustCompile(
+	`^\s*(?:\S+\.go:[0-9]+:\s+)?Skipping feature "[^\r\n]*": ` +
+		`(?:unmatched labels "[^\r\n]*"|matched label provided in --skip-lables "[^\r\n]*=[^\r\n]*")\s*$`,
+)
+
+func isLabelSelectionSkip(testcase *xmlElement) bool {
+	var skipped *xmlElement
+	for _, node := range testcase.nodes {
+		if node.element == nil {
+			continue
+		}
+		switch node.element.start.Name.Local {
+		case "failure", "error":
+			return false
+		case skippedElement:
+			skipped = node.element
+		}
+	}
+	if skipped == nil {
+		return false
+	}
+	message, _ := skipped.attribute("message")
+	name, _ := testcase.attribute("name")
+	if name == "" {
+		return false
+	}
+	var owner string
+	var sawMarker bool
+	var unmarkedDiagnostic string
+	for line := range strings.SplitSeq(message, "\n") {
+		// gotestsum appends child output to root cases without subtest failures.
+		// Go's output markers identify which test owns each diagnostic.
+		for _, marker := range []string{"=== RUN ", "=== CONT ", "=== NAME "} {
+			if testName, ok := strings.CutPrefix(line, marker); ok {
+				owner = strings.TrimSpace(testName)
+				sawMarker = true
+				break
+			}
+		}
+		if !strings.Contains(line, `Skipping feature "`) || !labelSelectionDiagnostic.MatchString(line) {
+			continue
+		}
+		if sawMarker {
+			if owner == name {
+				return true
+			}
+		} else {
+			unmarkedDiagnostic = strings.TrimSpace(line)
+		}
+	}
+	// Allow a standalone diagnostic. With markers present, output preceding
+	// the first marker has no identifiable owner.
+	return !sawMarker && unmarkedDiagnostic != "" && unmarkedDiagnostic == strings.TrimSpace(message)
+}
+
+func removeLabelSelectionSkips(element *xmlElement) (int64, error) {
+	var removed int64
+	retained := element.nodes[:0]
+	for _, node := range element.nodes {
+		if child := node.element; child != nil {
+			switch child.start.Name.Local {
+			case testCaseElement:
+				if element.start.Name.Local == testSuiteElement && isLabelSelectionSkip(child) {
+					removed++
+					continue
+				}
+			case testSuiteElement:
+				count, err := removeLabelSelectionSkips(child)
+				if err != nil {
+					return 0, err
+				}
+				removed += count
+			}
+		}
+		retained = append(retained, node)
+	}
+	if removed > 0 {
+		for _, name := range []string{"tests", "skipped"} {
+			if err := subtractReportCount(element, name, removed); err != nil {
+				return 0, err
+			}
+		}
+	}
+	clear(element.nodes[len(retained):])
+	element.nodes = retained
+	return removed, nil
+}
+
+func subtractReportCount(element *xmlElement, name string, removed int64) error {
+	value, exists := element.attribute(name)
+	if !exists {
+		return nil
+	}
+	count, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return fmt.Errorf("parse %s %s=%q: %w", element.start.Name.Local, name, value, err)
+	}
+	if count < removed {
+		return fmt.Errorf("%s %s=%d is less than removed count %d", element.start.Name.Local, name, count, removed)
+	}
+	element.setAttribute(name, strconv.FormatInt(count-removed, 10))
+	return nil
 }
 
 func flattenSuites(root *xmlElement, config junitReportConfig) error {
@@ -115,7 +228,7 @@ func flattenSuites(root *xmlElement, config junitReportConfig) error {
 		if properties != nil {
 			insertAt := len(aggregate.nodes)
 			for index, node := range aggregate.nodes {
-				if node.element != nil && node.element.start.Name.Local == "testcase" {
+				if node.element != nil && node.element.start.Name.Local == testCaseElement {
 					insertAt = index
 					break
 				}
@@ -198,7 +311,7 @@ func rewriteSuite(suite *xmlElement, repoAbbr string) {
 			continue
 		}
 		switch node.element.start.Name.Local {
-		case "testcase":
+		case testCaseElement:
 			name, _ := node.element.attribute("name")
 			node.element.setAttribute("name", packageCaseName(suiteName, name))
 			node.element.setAttribute("classname", titleCase(repoAbbr))
