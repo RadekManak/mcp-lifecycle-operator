@@ -86,9 +86,9 @@ func transformJUnitReport(data []byte, config junitReportConfig) ([]byte, error)
 	return marshalXMLDocument(document)
 }
 
-// Match the label-selection diagnostics emitted by e2e-framework, including
-// its spelling of --skip-lables.
-// gotestsum stores the captured Go test output in skipped@message.
+// Match the label-selection diagnostics emitted by the pinned e2e-framework.
+// TestLabelSelectionReportingIntegration exercises its spelling of
+// --skip-lables through gotestsum's captured output in skipped@message.
 var labelSelectionDiagnostic = regexp.MustCompile(
 	`^\s*(?:\S+\.go:[0-9]+:\s+)?Skipping feature "[^\r\n]*": ` +
 		`(?:unmatched labels "[^\r\n]*"|matched label provided in --skip-lables "[^\r\n]*=[^\r\n]*")\s*$`,

@@ -145,21 +145,25 @@ func buildTimeoutTool(t *testing.T, dir, name string, args ...string) string {
 	return binary
 }
 
-// Exercise real self-exec -> gotestsum -> executor -> test2json -> Go binaries.
-// Fixtures are finite; only this test harness imposes an external deadline.
-func TestNativeTimeoutIntegration(t *testing.T) {
+// Build gotestsum from the module pin and test2json with the fixture's Go toolchain.
+func setupRunnerFixture(t *testing.T, fixturePackage string) (entrypoint, fixture string) {
+	t.Helper()
 	dir := t.TempDir()
-	gotestsum, err := exec.LookPath("gotestsum")
-	if err != nil {
-		gotestsum = buildTimeoutTool(t, dir, "gotestsum", "build", "gotest.tools/gotestsum")
-	}
+	gotestsum := buildTimeoutTool(t, dir, "gotestsum", "build", "gotest.tools/gotestsum")
 	converter := buildTimeoutTool(t, dir, "test2json", "build", "cmd/test2json")
-	fixture := buildTimeoutTool(t, dir, "fixture", "test", "-c", "./testdata/timeout")
-	helper := buildTimeoutTool(t, dir, "runner", "build", "./testdata/timeout-runner")
+	fixture = buildTimeoutTool(t, dir, "fixture", "test", "-c", fixturePackage)
+	entrypoint = buildTimeoutTool(t, dir, "runner", "build", "./testdata/timeout-runner")
 	t.Setenv("E2E_GOTESTSUM_BIN", gotestsum)
 	t.Setenv("E2E_TEST2JSON_BIN", converter)
 	t.Setenv("E2E_RESULTS_DIR", "results")
 	unsetTimeoutEnv(t)
+	return entrypoint, fixture
+}
+
+// Exercise real self-exec -> gotestsum -> executor -> test2json -> Go binaries.
+// Fixtures are finite; only this test harness imposes an external deadline.
+func TestNativeTimeoutIntegration(t *testing.T) {
+	helper, fixture := setupRunnerFixture(t, "./testdata/timeout")
 
 	run := func(t *testing.T, phases []string, field string, args ...string) (Result, []byte) {
 		t.Helper()

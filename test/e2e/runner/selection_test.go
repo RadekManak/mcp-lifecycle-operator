@@ -13,16 +13,8 @@ import (
 )
 
 func TestLabelSelectionReportingIntegration(t *testing.T) {
-	dir := t.TempDir()
-	gotestsum := buildTimeoutTool(t, dir, "gotestsum", "build", "gotest.tools/gotestsum")
-	converter := buildTimeoutTool(t, dir, "test2json", "build", "cmd/test2json")
-	fixture := buildTimeoutTool(t, dir, "selection", "test", "-c", "./testdata/selection")
-	helper := buildTimeoutTool(t, dir, "runner", "build", "./testdata/timeout-runner")
-	t.Setenv("E2E_GOTESTSUM_BIN", gotestsum)
-	t.Setenv("E2E_TEST2JSON_BIN", converter)
-	t.Setenv("E2E_RESULTS_DIR", "results")
+	helper, fixture := setupRunnerFixture(t, "./testdata/selection")
 	t.Setenv("RUNNER_FIXTURE_PACKAGES", "selection="+fixture)
-	unsetTimeoutEnv(t)
 
 	for _, mode := range []string{"rhoai", "verbatim"} {
 		for _, fail := range []string{"false", "true"} {
@@ -82,6 +74,10 @@ func TestLabelSelectionReportingIntegration(t *testing.T) {
 					case testcase.Failure != nil:
 						actual[testcase.Name] = "fail"
 					case testcase.Skip != nil:
+						if testcase.Name == "selection/TestRuntimeSkippedParent" &&
+							!strings.Contains(testcase.Skip.Message, `Skipping feature "excluded child": unmatched labels`) {
+							t.Errorf("runtime-skipped parent did not exercise inherited child output: %q", testcase.Skip.Message)
+						}
 						reason := want[testcase.Name]
 						if reason != "" && strings.Contains(testcase.Skip.Message, reason) {
 							actual[testcase.Name] = reason
@@ -99,7 +95,7 @@ func TestLabelSelectionReportingIntegration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, reason := range []string{"unmatched labels", "--skip-lables", "network unavailable"} {
+				for _, reason := range []string{"unmatched labels", "matched label provided in --skip-lables", "network unavailable"} {
 					if !strings.Contains(string(raw), reason) {
 						t.Errorf("raw JSON lost %q", reason)
 					}
