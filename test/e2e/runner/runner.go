@@ -382,12 +382,15 @@ func mapRegularTestFlags(args []string) (hasTimeout bool, err error) {
 
 // Go's flag parser consumes the next argument for a non-boolean flag without
 // an equals sign, even when that value starts with a dash. These are the
-// boolean flags registered by testing and the regular E2E framework.
+// boolean flags registered by testing, e2e-framework, and klog. The
+// registration parity test checks the list against the test binary's parsers.
 func isBooleanTestFlag(name string) bool {
 	switch name {
 	case "test.artifacts", "test.benchmem", "test.failfast", "test.fullpath",
 		"test.fuzzworker", "test.paniconexit0", "test.short", "test.v",
-		"parallel", "dry-run", "fail-fast", "disable-graceful-teardown":
+		"parallel", "dry-run", "fail-fast", "disable-graceful-teardown",
+		"add_dir_header", "alsologtostderr", "legacy_stderr_threshold_behavior",
+		"logtostderr", "one_output", "skip_headers", "skip_log_headers":
 		return true
 	default:
 		return false

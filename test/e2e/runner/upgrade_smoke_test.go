@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +12,31 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	e2eflags "sigs.k8s.io/e2e-framework/pkg/flags"
 )
+
+func TestRegularFlagRegistrationParity(t *testing.T) {
+	// The framework registers flags on CommandLine. Parse no arguments so the
+	// testing flag values can be reused without changing the active test run.
+	original := flag.CommandLine
+	registered := flag.NewFlagSet(t.Name(), flag.ContinueOnError)
+	original.VisitAll(func(f *flag.Flag) {
+		registered.Var(f.Value, f.Name, f.Usage)
+	})
+	flag.CommandLine = registered
+	t.Cleanup(func() { flag.CommandLine = original })
+	if _, err := e2eflags.ParseArgs(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	registered.VisitAll(func(f *flag.Flag) {
+		boolean, ok := f.Value.(interface{ IsBoolFlag() bool })
+		if want := ok && boolean.IsBoolFlag(); isBooleanTestFlag(f.Name) != want {
+			t.Errorf("runner and packaged test parser disagree on whether -%s is boolean (want %t)", f.Name, want)
+		}
+	})
+}
 
 func TestRegularProfileDispatch(t *testing.T) {
 	unsetTimeoutEnv(t)
@@ -28,13 +53,17 @@ func TestRegularProfileDispatch(t *testing.T) {
 		{name: "post separate", args: []string{"-profile", "post-upgrade"}, want: []string{"-profile", "upgrade-smoke"}},
 		{name: "pre double dash", args: []string{"--profile", "pre-upgrade"}, want: []string{"--profile", "upgrade-smoke"}},
 		{name: "post double dash", args: []string{"--profile=post-upgrade"}, want: []string{"--profile=upgrade-smoke"}},
+		{name: "logging boolean before inline gate", args: []string{"-alsologtostderr", "-profile=pre-upgrade"}, want: []string{"-alsologtostderr", "-profile=upgrade-smoke"}},
+		{name: "logging boolean before separate gate", args: []string{"-skip_headers", "-profile", "post-upgrade"}, want: []string{"-skip_headers", "-profile", "upgrade-smoke"}},
 		{name: "repeat", args: []string{"-profile=pre-upgrade", "--profile", "pre-upgrade"}, want: []string{"-profile=upgrade-smoke", "--profile", "upgrade-smoke"}},
 		{name: "conflicting gates", args: []string{"-profile=pre-upgrade", "--profile=post-upgrade"}, conflict: true},
+		{name: "logging boolean before conflict", args: []string{"-logtostderr", "-profile=pre-upgrade", "--profile", "post-upgrade"}, conflict: true},
 		{name: "conflicting ordinary profiles", args: []string{"-profile=tier1", "--profile", "smoke"}, conflict: true},
 		{name: "conflicting empty profile", args: []string{"-profile=", "--profile=pre-upgrade"}, conflict: true},
 		{name: "terminator", args: []string{"-profile=post-upgrade", "--", "-profile=pre-upgrade"}, want: []string{"-profile=upgrade-smoke", "--", "-profile=pre-upgrade"}},
 		{name: "positional", args: []string{"positional", "-profile=pre-upgrade"}, want: []string{"positional", "-profile=pre-upgrade"}},
 		{name: "unrelated values", args: []string{"-test.run", "-profile=pre-upgrade", "-test.short", "-feature", "--profile", "--profile=post-upgrade"}, want: []string{"-test.run", "-profile=pre-upgrade", "-test.short", "-feature", "--profile", "--profile=upgrade-smoke"}},
+		{name: "logging string consumes a flag-like value", args: []string{"-log_file", "-profile=pre-upgrade", "--profile", "post-upgrade"}, want: []string{"-log_file", "-profile=pre-upgrade", "--profile", "upgrade-smoke"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertRegularProfileDispatch(t, tc.args, tc.want, tc.conflict)
@@ -95,8 +124,8 @@ func TestPackagedUpgradeSmokeAssessments(t *testing.T) {
 		want []string
 		fail bool
 	}{
-		{name: "pre", args: []string{"-profile=pre-upgrade"}, want: []string{fast, moderate}},
-		{name: "post", args: []string{"--profile", "post-upgrade"}, want: []string{fast, moderate}},
+		{name: "pre", args: []string{"-alsologtostderr", "-profile=pre-upgrade"}, want: []string{fast, moderate}},
+		{name: "post", args: []string{"-skip_headers", "--profile", "post-upgrade"}, want: []string{fast, moderate}},
 		{name: "ordinary smoke", args: []string{"-profile=smoke"}, want: []string{fast}},
 		{name: "moderate failure", args: []string{"-profile=post-upgrade"}, want: []string{fast, moderate}, fail: true},
 		{name: "no profile", args: []string{"--", "-profile=pre-upgrade"}, want: []string{fast, moderate, slow}},

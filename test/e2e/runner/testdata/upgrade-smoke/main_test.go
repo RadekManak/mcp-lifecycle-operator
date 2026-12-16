@@ -2,6 +2,7 @@ package upgradesmoke
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 
@@ -15,6 +16,10 @@ import (
 
 func TestMain(m *testing.M) {
 	f.RegisterProfileFlag()
+	if _, err := envconf.NewFromFlags(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
