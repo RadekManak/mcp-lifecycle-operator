@@ -90,6 +90,10 @@ func RunSelected(t *testing.T, cfg *envconf.Config, mode string) {
 	if err := validateLiveInvocation(mode, cfg); err != nil {
 		t.Fatal(err)
 	}
+	hook, err := resolveRHOAIHook(mode)
+	if err != nil {
+		t.Fatal(err)
+	}
 	completed := false
 	runModeFeature(t, cfg, mode, func(ctx context.Context, t *testing.T, _ *envconf.Config) context.Context {
 		scoped, err := newScenarioConfig(cfg)
@@ -100,9 +104,9 @@ func RunSelected(t *testing.T, cfg *envconf.Config, mode string) {
 		case ModeUpgrade:
 			runFullUpgrade(t, scoped)
 		case ModePreUpgrade:
-			runPreUpgrade(t, scoped)
+			runPreUpgrade(t, scoped, hook)
 		case ModePostUpgrade:
-			runPostUpgrade(t, scoped)
+			runPostUpgrade(t, scoped, hook)
 		}
 		completed = !t.Failed()
 		return ctx
@@ -154,10 +158,19 @@ func runFullUpgrade(t *testing.T, cfg *envconf.Config) {
 	operations.Run(t, env.NewWithConfig(cfg))
 }
 
-func runPreUpgrade(t *testing.T, cfg *envconf.Config) {
+// These wrapper names identify the workload checks in packaged JUnit reports.
+const (
+	baselineCheckReport = "baseline transition"
+	postCheckReport     = "post-upgrade checks"
+)
+
+func runPreUpgrade(t *testing.T, cfg *envconf.Config, hook *rhoaiHook) {
 	testDeadline, hasDeadline := t.Deadline()
 	ctx, cancel := hookWorkContext(t.Context(), testDeadline, hasDeadline)
 	defer cancel()
+	if !hook.preflight(t, cfg, ctx) {
+		return
+	}
 	runID, err := resolveRunID()
 	if err != nil {
 		t.Fatal(err)
@@ -166,11 +179,15 @@ func runPreUpgrade(t *testing.T, cfg *envconf.Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanupOwnedLeftoverNamespace(ctx, client, runID); err != nil {
-		t.Fatal(err)
-	}
-	if err := prewarmImages(ctx, cfg); err != nil {
-		t.Fatal(err)
+	// A packaged attempt owns a fresh namespace. Never replace an existing
+	// baseline or delete the shared prewarm namespace on a Jenkins cluster.
+	if hook == nil {
+		if err := cleanupOwnedLeftoverNamespace(ctx, client, runID); err != nil {
+			t.Fatal(err)
+		}
+		if err := prewarmImages(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
 	}
 	namespace, err := createOwnedNamespace(ctx, client, runID)
 	if err != nil {
@@ -185,7 +202,7 @@ func runPreUpgrade(t *testing.T, cfg *envconf.Config) {
 	if !runFeature(t, "prepare fixtures", cfg, PrepareFeature(namespace.Name, &state)) {
 		return
 	}
-	if !runFeature(t, "baseline transition", cfg, BaselineFeature(&state)(namespace.Name)) {
+	if !runFeature(t, baselineCheckReport, cfg, BaselineFeature(&state)(namespace.Name)) {
 		return
 	}
 	if err := validateState(state); err != nil {
@@ -196,6 +213,7 @@ func runPreUpgrade(t *testing.T, cfg *envconf.Config) {
 		t.Errorf("save prepared upgrade baseline: %v", err)
 		return
 	}
+	hook.recordPre(t, state)
 	retain()
 	t.Logf("retained upgrade fixtures in namespace %s for run %s", state.Namespace, state.RunID)
 }
@@ -221,10 +239,13 @@ func registerPreUpgradeCleanup(t *testing.T, client kubernetes.Interface, state 
 	return func() { retained = true }
 }
 
-func runPostUpgrade(t *testing.T, cfg *envconf.Config) {
+func runPostUpgrade(t *testing.T, cfg *envconf.Config, hook *rhoaiHook) {
 	testDeadline, hasDeadline := t.Deadline()
 	ctx, cancel := hookWorkContext(t.Context(), testDeadline, hasDeadline)
 	defer cancel()
+	if !hook.preflight(t, cfg, ctx) {
+		return
+	}
 	runID, err := resolveRunID()
 	if err != nil {
 		t.Fatal(err)
@@ -248,10 +269,15 @@ func runPostUpgrade(t *testing.T, cfg *envconf.Config) {
 	if err := ValidateImageTransition(state.OperatorImage, image); err != nil {
 		t.Fatal(fmt.Errorf("verify operator image transition: %w", err))
 	}
-	if err := prewarmImages(ctx, cfg); err != nil {
-		t.Fatal(err)
+	hook.recordPostImage(t, state, image)
+	if hook == nil {
+		if err := prewarmImages(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
 	}
-	_ = runFeature(t, "post-upgrade checks", cfg, PostUpgradeFeature(&state))
+	if runFeature(t, postCheckReport, cfg, PostUpgradeFeature(&state)) && hook != nil {
+		t.Log("verified mutable workload at three replicas")
+	}
 }
 
 func registerPostUpgradeCleanup(t *testing.T, client kubernetes.Interface, state State, diagnostics func()) {
@@ -358,7 +384,11 @@ func boundedHookDeadline(now, testDeadline time.Time, hasDeadline bool, timeout 
 }
 
 func newScenarioConfig(cfg *envconf.Config) (*envconf.Config, error) {
-	client, err := klient.New(cfg.Client().RESTConfig())
+	base, err := cfg.NewClient()
+	if err != nil {
+		return nil, fmt.Errorf("load scenario client configuration: %w", err)
+	}
+	client, err := klient.New(base.RESTConfig())
 	if err != nil {
 		return nil, fmt.Errorf("create independent scenario client: %w", err)
 	}

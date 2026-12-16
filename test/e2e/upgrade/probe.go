@@ -30,6 +30,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -49,17 +50,18 @@ const (
 )
 
 type mcpProbe struct {
-	client *kubernetes.Clientset
+	client kubernetes.Interface
 	config *rest.Config
 	pod    string
 	ns     string
+	uid    types.UID
 }
 
 func deleteProbePod(ctx context.Context, probe *mcpProbe) error {
 	if probe == nil {
 		return nil
 	}
-	err := probe.client.CoreV1().Pods(probe.ns).Delete(ctx, probe.pod, metav1.DeleteOptions{})
+	err := probe.client.CoreV1().Pods(probe.ns).Delete(ctx, probe.pod, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &probe.uid}})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -100,19 +102,21 @@ func createProbePod(ctx context.Context, cfg *envconf.Config, namespace, name st
 	pod := &corev1.Pod{
 		Name: name, Namespace: namespace, Labels: map[string]string{probePodLabel: probePodLabelValue},
 		Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{
-			Name: "probe", Image: framework.UpgradeProbeImage, Command: []string{"python", "-c", "import time; time.sleep(3600)"},
+			Name: "probe", Image: framework.UpgradeProbeImage, Command: []string{"python", "-c", "import signal, sys, time; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); time.sleep(3600)"},
 		}}},
 	}
-	if _, err := client.CoreV1().Pods(namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+	created, err := client.CoreV1().Pods(namespace).Create(ctx, pod, metav1.CreateOptions{})
+	if err != nil {
 		return nil, fmt.Errorf("create in-cluster MCP probe pod: %w", err)
 	}
+	probe := &mcpProbe{client: client, config: cfg.Client().RESTConfig(), pod: name, ns: namespace, uid: created.UID}
 	if err := wait.For(conditions.New(cfg.Client().Resources(namespace)).ResourceMatch(pod, func(obj k8s.Object) bool {
 		current := obj.(*corev1.Pod)
-		return current.Status.Phase == corev1.PodRunning && len(current.Status.ContainerStatuses) == 1 && current.Status.ContainerStatuses[0].Ready
+		return current.UID == probe.uid && current.Status.Phase == corev1.PodRunning && len(current.Status.ContainerStatuses) == 1 && current.Status.ContainerStatuses[0].Ready
 	}), wait.WithContext(ctx), wait.WithTimeout(3*time.Minute), wait.WithInterval(time.Second)); err != nil {
-		return nil, fmt.Errorf("wait for in-cluster MCP probe pod: %w", err)
+		return probe, fmt.Errorf("wait for in-cluster MCP probe pod: %w", err)
 	}
-	return &mcpProbe{client: client, config: cfg.Client().RESTConfig(), pod: name, ns: namespace}, nil
+	return probe, nil
 }
 
 const pythonMCPProbe = `import json,sys,urllib.request

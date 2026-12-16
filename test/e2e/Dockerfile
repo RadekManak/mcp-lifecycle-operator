@@ -27,6 +27,11 @@ RUN CGO_ENABLED=1 GOEXPERIMENT=strictfipsruntime \
     GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go test -c -race -tags=e2e,openshift -o /e2e-gateway-kuadrant ./test/e2e/gateway/kuadrant/
 
+# Split upgrade hooks are opt-in and intentionally omitted from TestPackages.
+RUN CGO_ENABLED=1 GOEXPERIMENT=strictfipsruntime \
+    GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go test -c -race -tags=e2e -o /e2e-upgrade ./test/e2e/upgrade/
+
 # Disruptive suite lives in its own package behind the `disruptive` build tag so
 # it never compiles into the regular -tags=e2e binary above. It reuses the
 # (untagged) test/e2e/framework package, so -tags=disruptive is sufficient.
@@ -53,6 +58,7 @@ WORKDIR /e2e
 COPY --from=builder /e2e-tests .
 COPY --from=builder /e2e-gateway-kuadrant .
 COPY --from=builder /disruptive-tests .
+COPY --from=builder /e2e-upgrade .
 COPY --from=builder /gotestsum /usr/local/bin/gotestsum
 COPY --from=builder /test2json /usr/local/bin/test2json
 COPY --from=builder /e2e-run .

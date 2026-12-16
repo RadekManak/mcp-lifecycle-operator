@@ -69,7 +69,7 @@ func TestRegularProfileDispatch(t *testing.T) {
 			assertRegularProfileDispatch(t, tc.args, tc.want, tc.conflict)
 		})
 	}
-	for _, name := range []string{"smoke", "extended", "sanity", "tier1", "tier2", "tier3", "gateway-kuadrant", "gateway-httproute", "upgrade", "unrecognized"} {
+	for _, name := range []string{"smoke", "extended", "sanity", "tier1", "tier2", "tier3", "gateway-kuadrant", "gateway-httproute", "unrecognized"} {
 		t.Run(name, func(t *testing.T) {
 			args := []string{"-profile=" + name}
 			assertRegularProfileDispatch(t, args, args, false)

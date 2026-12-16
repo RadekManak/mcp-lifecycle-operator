@@ -99,11 +99,7 @@ func MaybeEnsureDSCManaged(ctx context.Context, cl cr.Client) (DSCState, error) 
 	state := DSCState{DSCName: dscDefaultName}
 
 	dsc := &unstructured.Unstructured{}
-	dsc.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   dscGroup,
-		Version: "v2",
-		Kind:    dscKind,
-	})
+	dsc.SetGroupVersionKind(DataScienceClusterGVK())
 
 	// DSC is cluster-scoped, so no namespace.
 	err := cl.Get(ctx, cr.ObjectKey{Name: dscDefaultName}, dsc)
@@ -144,12 +140,12 @@ func MaybeEnsureDSCManaged(ctx context.Context, cl cr.Client) (DSCState, error) 
 func waitForDSCCondition(ctx context.Context, cl cr.Client, name, condType string, timeout time.Duration) error {
 	return wait.PollUntilContextTimeout(ctx, 10*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
 		dsc := &unstructured.Unstructured{}
-		dsc.SetGroupVersionKind(dscGVK())
+		dsc.SetGroupVersionKind(DataScienceClusterGVK())
 		if err := cl.Get(ctx, cr.ObjectKey{Name: name}, dsc); err != nil {
 			return false, fmt.Errorf("failed to get DSC while waiting for %s: %w", condType, err)
 		}
 
-		status, msg := findCondition(dsc, condType)
+		status, msg := findCondition(dsc, condType, false)
 		if status == "True" {
 			return true, nil
 		}
@@ -159,7 +155,7 @@ func waitForDSCCondition(ctx context.Context, cl cr.Client, name, condType strin
 	})
 }
 
-func findCondition(dsc *unstructured.Unstructured, condType string) (status, message string) {
+func findCondition(dsc *unstructured.Unstructured, condType string, requireCurrent bool) (status, message string) {
 	conditions, ok, _ := unstructured.NestedSlice(dsc.Object, "status", "conditions")
 	if !ok {
 		return "", "no status.conditions"
@@ -171,6 +167,12 @@ func findCondition(dsc *unstructured.Unstructured, condType string) (status, mes
 		}
 		cType, _, _ := unstructured.NestedString(c, "type")
 		if cType == condType {
+			if requireCurrent {
+				generation, _, err := unstructured.NestedInt64(c, "observedGeneration")
+				if err != nil || generation != 0 && generation != dsc.GetGeneration() {
+					return "", fmt.Sprintf("condition observedGeneration=%d, DSC generation=%d (read error: %v)", generation, dsc.GetGeneration(), err)
+				}
+			}
 			s, _, _ := unstructured.NestedString(c, "status")
 			m, _, _ := unstructured.NestedString(c, "message")
 			return s, m
@@ -210,7 +212,7 @@ func MaybeRestoreDSCState(ctx context.Context, cl cr.Client, state DSCState) err
 func setManagementState(ctx context.Context, cl cr.Client, name, desired string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		dsc := &unstructured.Unstructured{}
-		dsc.SetGroupVersionKind(dscGVK())
+		dsc.SetGroupVersionKind(DataScienceClusterGVK())
 		if err := cl.Get(ctx, cr.ObjectKey{Name: name}, dsc); err != nil {
 			return err
 		}
@@ -224,7 +226,8 @@ func setManagementState(ctx context.Context, cl cr.Client, name, desired string)
 	})
 }
 
-func dscGVK() schema.GroupVersionKind {
+// DataScienceClusterGVK is the served API used by the DSC helpers.
+func DataScienceClusterGVK() schema.GroupVersionKind {
 	return schema.GroupVersionKind{
 		Group:   dscGroup,
 		Version: "v2",
@@ -255,8 +258,17 @@ const (
 // and true, or ("", false) when the DSC CRD is absent or no instance exists
 // (i.e. a non-ODH/RHOAI cluster). Callers should skip in that case.
 func FindDataScienceCluster(ctx context.Context, cl cr.Client) (string, bool, error) {
+	return findDataScienceCluster(ctx, cl, false)
+}
+
+// FindUniqueDataScienceCluster rejects ambiguous platform state.
+func FindUniqueDataScienceCluster(ctx context.Context, cl cr.Client) (string, bool, error) {
+	return findDataScienceCluster(ctx, cl, true)
+}
+
+func findDataScienceCluster(ctx context.Context, cl cr.Client, requireUnique bool) (string, bool, error) {
 	list := &unstructured.UnstructuredList{}
-	list.SetGroupVersionKind(dscGVK().GroupVersion().WithKind(dscKind + "List"))
+	list.SetGroupVersionKind(DataScienceClusterGVK().GroupVersion().WithKind(dscKind + "List"))
 	if err := cl.List(ctx, list); err != nil {
 		if apimeta.IsNoMatchError(err) {
 			return "", false, nil
@@ -266,7 +278,17 @@ func FindDataScienceCluster(ctx context.Context, cl cr.Client) (string, bool, er
 	if len(list.Items) == 0 {
 		return "", false, nil
 	}
+	if requireUnique && len(list.Items) != 1 {
+		return "", false, fmt.Errorf("expected one DataScienceCluster, found %d", len(list.Items))
+	}
 	return list.Items[0].GetName(), true, nil
+}
+
+// MCPLOReadyCondition reads the same readiness signal as WaitForMCPLOReady
+// and rejects a nonzero observedGeneration that differs from the DSC generation.
+// Missing or zero observedGeneration is accepted for releases that omit it.
+func MCPLOReadyCondition(dsc *unstructured.Unstructured) (status, message string) {
+	return findCondition(dsc, condMCPLifecycleOperator, true)
 }
 
 // WaitForMCPLOReady polls until the DataScienceCluster reports the
@@ -297,7 +319,7 @@ func SetMCPLOManagementState(ctx context.Context, cl cr.Client, dscName, desired
 func WaitForDSCComponentManagementState(ctx context.Context, cl cr.Client, dscName, expected string, timeout time.Duration) error {
 	return wait.PollUntilContextTimeout(ctx, 3*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
 		dsc := &unstructured.Unstructured{}
-		dsc.SetGroupVersionKind(dscGVK())
+		dsc.SetGroupVersionKind(DataScienceClusterGVK())
 		if err := cl.Get(ctx, cr.ObjectKey{Name: dscName}, dsc); err != nil {
 			return false, err
 		}

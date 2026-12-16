@@ -53,8 +53,27 @@ func validateLiveInvocation(mode string, cfg *envconf.Config) error {
 	canonical := map[string]string{
 		ModeUpgrade: "^TestUpgrade$", ModePreUpgrade: "^TestPreUpgrade$", ModePostUpgrade: "^TestPostUpgrade$",
 	}[mode]
+	if got := cfg.Labels()[ModeLabel]; len(got) != 1 || got[0] != mode {
+		return fmt.Errorf("live %s mode requires matching mode labels", mode)
+	}
+	return validateUpgradeFlags(mode, canonical, cfg, os.Getenv(rhoaiPhaseEnv) != "")
+}
+
+// validateObserverFlags applies the shared execution guards to the observer.
+// The observer owns its environment, identity and profile checks.
+func validateObserverFlags(cfg *envconf.Config) error {
+	if len(cfg.Labels()) != 0 {
+		return fmt.Errorf("availability observer rejects label filters")
+	}
+	return validateUpgradeFlags("observe", "^TestUpgradeAvailabilityObserver$", cfg, true)
+}
+
+func validateUpgradeFlags(mode, canonical string, cfg *envconf.Config, dedicated bool) error {
 	provided := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { provided[f.Name] = true })
+	if dedicated && (!provided["test.run"] || !provided["test.timeout"]) {
+		return fmt.Errorf("live %s mode requires -test.run=%s and a positive -test.timeout", mode, canonical)
+	}
 	if err := validateTestRun(mode, canonical, provided); err != nil {
 		return err
 	}
@@ -103,7 +122,7 @@ func validateLiveInvocation(mode string, cfg *envconf.Config) error {
 		return fmt.Errorf("live %s mode does not support framework dry-run or fail-fast mode", mode)
 	}
 	if cfg.FeatureRegex() != nil || cfg.AssessmentRegex() != nil || cfg.SkipFeatureRegex() != nil || cfg.SkipAssessmentRegex() != nil ||
-		len(cfg.SkipLabels()) != 0 || len(cfg.Labels()[ModeLabel]) != 1 || cfg.Labels()[ModeLabel][0] != mode {
+		len(cfg.SkipLabels()) != 0 {
 		return fmt.Errorf("live %s mode rejects feature, assessment, skip, and conflicting label filters", mode)
 	}
 	if provided["test.cpu"] {

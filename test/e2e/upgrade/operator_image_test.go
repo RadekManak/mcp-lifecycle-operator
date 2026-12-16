@@ -137,6 +137,39 @@ func TestObserveOperatorImage(t *testing.T) {
 	}
 }
 
+func TestObserveOperatorImageAfterRolloutSettles(t *testing.T) {
+	deployment, replicasets, pods := operatorImageFixture()
+	generation := deployment.Generation
+	deployment.Status.ObservedGeneration = generation - 1
+	objects := make([]runtime.Object, 0, 1+len(replicasets)+len(pods))
+	objects = append(objects, deployment)
+	for _, rs := range replicasets {
+		objects = append(objects, rs)
+	}
+	for _, pod := range pods {
+		objects = append(objects, pod)
+	}
+	ctx := t.Context()
+	client := fake.NewSimpleClientset(objects...)
+	if _, err := observeOperatorImage(ctx, client, deployment.Namespace); err == nil || !strings.Contains(err.Error(), "rollout is not settled") {
+		t.Fatalf("stale Deployment status should block readiness, got %v", err)
+	}
+	deployment.Status.ObservedGeneration = generation
+	if _, err := client.AppsV1().Deployments(deployment.Namespace).UpdateStatus(ctx, deployment, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := observeOperatorImage(ctx, client, deployment.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateImageTransition(observed, observed); err == nil {
+		t.Fatal("settled rollout accepted an unchanged image")
+	}
+	if err := ValidateImageTransition("example.com/operator:v1", observed); err != nil {
+		t.Fatalf("changed image should pass once the Deployment settles: %v", err)
+	}
+}
+
 func TestObserveOperatorImagePublicDiscoveryAndConcurrency(t *testing.T) {
 	server := newOperatorImageHTTPFixture(t, "")
 	client, err := klient.New(&rest.Config{Host: server.URL})

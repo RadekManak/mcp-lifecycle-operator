@@ -48,6 +48,13 @@ func TestMain(m *testing.M) {
 	if err == nil && mode != "" {
 		err = validateLiveInvocation(mode, cfg)
 	}
+	if err == nil {
+		if os.Getenv(rhoaiPhaseEnv) == "observe" {
+			err = validateObserverFlags(cfg)
+		} else {
+			_, err = resolveRHOAIHook(mode)
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "unsafe upgrade test invocation: %v\n", err)
 		os.Exit(2)

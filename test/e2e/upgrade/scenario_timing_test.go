@@ -88,7 +88,7 @@ func TestScenarioFeaturesReadStateWhenExecuted(t *testing.T) {
 				}
 				w.WriteHeader(http.StatusOK)
 				pod := &corev1.Pod{
-					Name: podName, Namespace: namespace,
+					Name: podName, Namespace: namespace, UID: "probe-uid",
 					Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{Name: "probe", Ready: true}}},
 				}
 				_ = json.NewEncoder(w).Encode(pod)

@@ -241,7 +241,7 @@ func StableAvailabilityCheck(state *State) disruptive.ContinualCheck {
 				t.Errorf("stable workload sample failed: %v", err)
 			}
 		},
-		Interval: time.Second,
+		Interval: stableSampleInterval,
 	}
 }
 

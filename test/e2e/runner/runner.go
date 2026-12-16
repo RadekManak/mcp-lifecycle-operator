@@ -64,20 +64,22 @@ type Result struct {
 
 // Runner executes e2e tests via gotestsum / test2json.
 type Runner struct {
-	Stdout       io.Writer
-	Stderr       io.Writer
-	selfPath     string
-	Packages     []TestPackage
-	ArtifactsDir string
-	ResultsDir   string
-	GotestsumBin string
-	Verbosity    string
-	Test2JSONBin string
-	TestCount    string
-	Component    string
-	RepoAbbr     string
-	ReportMode   string
-	TestTimeout  time.Duration
+	Stdout              io.Writer
+	Stderr              io.Writer
+	selfPath            string
+	Packages            []TestPackage
+	UpgradeBinary       string
+	ArtifactsDir        string
+	ResultsDir          string
+	GotestsumBin        string
+	Verbosity           string
+	Test2JSONBin        string
+	TestCount           string
+	Component           string
+	RepoAbbr            string
+	ReportMode          string
+	TestTimeout         time.Duration
+	explicitTestTimeout bool
 }
 
 // New returns an uninitialized, caller-configurable Runner.
@@ -96,19 +98,41 @@ func New() *Runner {
 //	     └─ e2e-run exec -test.run=TestFoo
 //	         ├─ test2json -t -p e2e /e2e/e2e-tests -test.count=1 ...
 //	         └─ test2json -t -p lifecycle /e2e/lifecycle-tests -test.count=1 ...
-func (r *Runner) Run(args []string) Result {
+func (r Runner) Run(args []string) Result {
 	if err := r.initialize(); err != nil {
 		r.logf("invalid runner configuration: %v", err)
 		return Result{ExitCode: 1}
 	}
 
-	if err := r.initPackages(); err != nil {
-		r.logf("invalid testPackages: %v", err)
-		return Result{ExitCode: 1}
+	isExecutor := len(args) > 0 && args[0] == "exec"
+	if isExecutor {
+		args = args[1:]
 	}
-
-	if len(args) > 0 && args[0] == "exec" {
-		return Result{ExitCode: r.execPackages(args[1:])}
+	phase := os.Getenv(upgradePhaseEnv)
+	if phase != "" {
+		selected, err := r.dedicatedUpgradeArgs(phase, args)
+		if err != nil {
+			r.logf("invalid upgrade invocation: %v", err)
+			return Result{ExitCode: 1}
+		}
+		if isExecutor {
+			packages := []TestPackage{{Name: "upgrade", Binary: r.UpgradeBinary}}
+			return Result{ExitCode: r.execPackages(packages, selected, false, []string{"MCPLO_UPGRADE_RESULTS_PATH=" + filepath.Join(r.ArtifactsDir, r.ResultsDir)})}
+		}
+		return r.orchestrate(selected)
+	}
+	if isExecutor {
+		args = slices.Clone(args)
+		hasTimeout, err := mapRegularTestFlags(args)
+		if err != nil {
+			r.logf("invalid test arguments: %v", err)
+			return Result{ExitCode: 1}
+		}
+		if err := r.initPackages(); err != nil {
+			r.logf("invalid testPackages: %v", err)
+			return Result{ExitCode: 1}
+		}
+		return Result{ExitCode: r.execPackages(r.Packages, args, hasTimeout, nil)}
 	}
 
 	return r.orchestrate(args)
@@ -162,6 +186,11 @@ func (r *Runner) initialize() error {
 	r.Test2JSONBin = envOr("E2E_TEST2JSON_BIN", r.Test2JSONBin)
 	r.TestCount = envOr("E2E_COUNT", r.TestCount)
 
+	if r.UpgradeBinary == "" {
+		r.UpgradeBinary = "/e2e/e2e-upgrade"
+	}
+	r.UpgradeBinary = envOr("E2E_UPGRADE_BINARY", r.UpgradeBinary)
+
 	if value, ok := os.LookupEnv("E2E_PACKAGE_TIMEOUT"); ok {
 		duration, err := time.ParseDuration(value)
 		if err != nil {
@@ -169,6 +198,7 @@ func (r *Runner) initialize() error {
 		}
 		r.TestTimeout = duration
 	}
+	r.explicitTestTimeout = r.TestTimeout != 0
 	if r.TestTimeout == 0 {
 		r.TestTimeout = defaultTestTimeout
 	}
@@ -232,6 +262,9 @@ func (r *Runner) orchestrate(args []string) Result {
 	// The executor is a new Runner in another process. Carry the resolved default
 	// across that boundary, including a caller-configured TestTimeout.
 	cmd.Env = append(os.Environ(), "E2E_PACKAGE_TIMEOUT="+r.TestTimeout.String())
+	if os.Getenv(upgradePhaseEnv) != "" {
+		cmd.Env = append(cmd.Env, "E2E_UPGRADE_BINARY="+r.UpgradeBinary, "ARTIFACTS="+r.ArtifactsDir, "E2E_RESULTS_DIR="+r.ResultsDir)
+	}
 	if os.Getenv("GOVERSION") == "" {
 		cmd.Env = append(cmd.Env, "GOVERSION="+runtime.Version())
 	}
@@ -290,13 +323,7 @@ func deriveRepoAbbr(component string) string {
 	return abbreviation.String()
 }
 
-func (r *Runner) execPackages(args []string) int {
-	args = slices.Clone(args)
-	hasTimeout, err := mapRegularTestFlags(args)
-	if err != nil {
-		r.logf("invalid test arguments: %v", err)
-		return 1
-	}
+func (r *Runner) execPackages(packages []TestPackage, args []string, hasTimeout bool, extraEnv []string) int {
 	testArgs := make([]string, 0, 3+len(args))
 	if !hasTimeout && r.TestTimeout >= 0 {
 		testArgs = append(testArgs, "-test.timeout="+r.TestTimeout.String())
@@ -306,12 +333,15 @@ func (r *Runner) execPackages(args []string) int {
 
 	worstCode := 0
 
-	for _, pkg := range r.Packages {
+	for _, pkg := range packages {
 		cmdArgs := make([]string, 0, 4+len(testArgs))
 		cmdArgs = append(cmdArgs, "-t", "-p", pkg.Name, pkg.Binary)
 		cmdArgs = append(cmdArgs, testArgs...)
 
 		cmd := exec.Command(r.Test2JSONBin, cmdArgs...)
+		if len(extraEnv) != 0 {
+			cmd.Env = append(os.Environ(), extraEnv...)
+		}
 		cmd.Stdout = r.Stdout
 		cmd.Stderr = r.Stderr
 
@@ -363,6 +393,9 @@ func mapRegularTestFlags(args []string) (hasTimeout bool, err error) {
 		}
 		if name != "profile" {
 			continue
+		}
+		if value == "upgrade" {
+			return false, fmt.Errorf("the orchestrated upgrade profile is unavailable in the packaged runner")
 		}
 		if profileSeen && profile != value {
 			return false, fmt.Errorf("conflicting -profile values %q and %q", profile, value)
