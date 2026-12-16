@@ -51,18 +51,4 @@ func init() {
 			speed.Label: {speed.Slow},
 		},
 	})
-	RegisterProfile(Profile{
-		Name:     "pre-upgrade",
-		Priority: 1,
-		Labels: map[string][]string{
-			speed.Label: {speed.Fast, speed.Moderate},
-		},
-	})
-	RegisterProfile(Profile{
-		Name:     "post-upgrade",
-		Priority: 1,
-		Labels: map[string][]string{
-			speed.Label: {speed.Fast, speed.Moderate},
-		},
-	})
 }
