@@ -51,4 +51,11 @@ func init() {
 			speed.Label: {speed.Slow},
 		},
 	})
+	RegisterProfile(Profile{
+		Name:     "upgrade-smoke",
+		Priority: 1,
+		Labels: map[string][]string{
+			speed.Label: {speed.Fast, speed.Moderate},
+		},
+	})
 }
