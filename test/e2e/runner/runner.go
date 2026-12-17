@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 )
@@ -291,11 +290,15 @@ func deriveRepoAbbr(component string) string {
 }
 
 func (r *Runner) execPackages(args []string) int {
-	args = slices.Clone(args)
-	hasTimeout, err := mapRegularTestFlags(args)
-	if err != nil {
-		r.logf("invalid test arguments: %v", err)
-		return 1
+	hasTimeout := false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "-test.timeout" || strings.HasPrefix(arg, "-test.timeout=") {
+			hasTimeout = true
+			break
+		}
 	}
 	testArgs := make([]string, 0, 3+len(args))
 	if !hasTimeout && r.TestTimeout >= 0 {
@@ -334,67 +337,6 @@ func (r *Runner) execPackages(args []string) int {
 	}
 
 	return worstCode
-}
-
-// mapRegularTestFlags translates the Jenkins pre-upgrade and post-upgrade gates
-// to the historical fast-or-moderate selection for regular packaged binaries.
-// The upstream upgrade suite uses the original names to select phase hooks.
-func mapRegularTestFlags(args []string) (hasTimeout bool, err error) {
-	var profile string
-	var profileSeen bool
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
-			break
-		}
-		name, value, inline := strings.Cut(strings.TrimPrefix(arg[1:], "-"), "=")
-		if name == "test.timeout" {
-			hasTimeout = true
-		}
-		if !inline {
-			if isBooleanTestFlag(name) {
-				continue
-			}
-			if i+1 == len(args) {
-				break // Leave missing values for the child flag parser to report.
-			}
-			i++
-			value = args[i]
-		}
-		if name != "profile" {
-			continue
-		}
-		if profileSeen && profile != value {
-			return false, fmt.Errorf("conflicting -profile values %q and %q", profile, value)
-		}
-		profile, profileSeen = value, true
-		if value == "pre-upgrade" || value == "post-upgrade" {
-			const gateProfile = "upgrade-smoke"
-			if inline {
-				args[i] = strings.TrimSuffix(arg, value) + gateProfile
-			} else {
-				args[i] = gateProfile
-			}
-		}
-	}
-	return hasTimeout, nil
-}
-
-// Go's flag parser consumes the next argument for a non-boolean flag without
-// an equals sign, even when that value starts with a dash. These are the
-// boolean flags registered by testing, e2e-framework, and klog. The
-// registration parity test checks the list against the test binary's parsers.
-func isBooleanTestFlag(name string) bool {
-	switch name {
-	case "test.artifacts", "test.benchmem", "test.failfast", "test.fullpath",
-		"test.fuzzworker", "test.paniconexit0", "test.short", "test.v",
-		"parallel", "dry-run", "fail-fast", "disable-graceful-teardown",
-		"add_dir_header", "alsologtostderr", "legacy_stderr_threshold_behavior",
-		"logtostderr", "one_output", "skip_headers", "skip_log_headers":
-		return true
-	default:
-		return false
-	}
 }
 
 func (r *Runner) logf(format string, args ...any) {
